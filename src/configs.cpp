@@ -44,19 +44,19 @@ lemlib::ControllerSettings lateral_controller(10, // proportional gain (kP)
                                               1, // small error range, in inches
                                               100, // small error range timeout, in milliseconds
                                               2, // large error range, in inches
-                                              500, // large error range timeout, in milliseconds
+                                              250, // large error range timeout, in milliseconds (was 500)
                                               20 // maximum acceleration (slew)
 );
 
 // angular PID controller
 lemlib::ControllerSettings angular_controller(3, // proportional gain (kP)
                                               0, // integral gain (kI)
-                                              25, // derivative gain (kD)
+                                              27, // derivative gain (kD)
                                               3, // anti windup
                                               1, // small error range, in degrees
                                               100, // small error range timeout, in milliseconds
                                               3, // large error range, in degrees
-                                              500, // large error range timeout, in milliseconds
+                                              250, // large error range timeout, in milliseconds (was 500)
                                               0 // maximum acceleration (slew)
 );
 

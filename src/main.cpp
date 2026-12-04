@@ -65,49 +65,23 @@ void competition_initialize() {}
  * targetHeading: heading (degrees) to hold while driving
  * targetDist:    distance (mm) at which to stop and close the claw
  * timeout:       give up after this many ms
- * maxTravel:     never drive more than this many inches, even if the sensor
- *                never sees the pin (stops the robot running over it)
  */
-void grabPin(double targetHeading, double targetDist = 60, int timeout = 1500, double maxTravel = 12) {
+void grabPin(double targetHeading, double targetDist = 60, int timeout = 1500) {
     const double kP = 0.25;          // speed per mm of distance left
     const double kD = 0.7;           // damps the speed if closing in too fast
-    const double maxSpeed = 20;      // speed when the pin is far away
+    const double maxSpeed = 35;      // speed when the pin is far away
     const double minSpeed = 12;      // lowest speed, so the robot doesn't stall
     const double headingKP = 2.0;    // keeps the robot driving straight
 
-    // Brake mode so the robot actually stops instead of coasting onto the pin
-    // (the motors default to coast, where brake() just cuts power)
-    left_motor_group.set_brake_mode_all(pros::E_MOTOR_BRAKE_BRAKE);
-    right_motor_group.set_brake_mode_all(pros::E_MOTOR_BRAKE_BRAKE);
-
-    lemlib::Pose startPose = chassis.getPose();
-    int closest = 9999;              // closest reading seen so far (mm)
-    int lostSince = -1;              // when the sensor lost the pin up close (-1 = not lost)
-    const char* reason = "timeout";  // why the robot stopped (shown on the brain screen)
     double prevError = 0;
     bool first = true;
     int start = pros::millis();
     while (pros::millis() - start < timeout) {
-        // Safety stop: driven too far, so the pin was missed or is already under the claw
-        if (chassis.getPose().distance(startPose) > maxTravel) { reason = "max travel"; break; }
-
         int d = distance_sensor.get();          // mm (9999 if nothing seen)
         if (d <= 0 || d > 600) d = 600;         // nothing seen yet: treat as far away
 
-        // The sensor loses the pin once it is too close (it reads 9999 or the
-        // cone behind it). Only trust that once we were nearly at the target
-        // distance, and only if the pin stays lost for 60 ms (one glitchy
-        // reading farther away was stopping the robot too early).
-        if (closest < targetDist + 30 && d > closest + 100) {
-            if (lostSince < 0) lostSince = pros::millis();
-            if (pros::millis() - lostSince > 60) { reason = "lost pin up close"; break; }
-        } else {
-            lostSince = -1;
-        }
-        if (d < closest) closest = d;
-
         double error = d - targetDist;
-        if (error <= 0) { reason = "reached pin"; break; }
+        if (error <= 0) break;                  // reached the pin
 
         double derivative = first ? 0 : error - prevError;
         prevError = error;
@@ -123,19 +97,13 @@ void grabPin(double targetHeading, double targetDist = 60, int timeout = 1500, d
         right_motor_group.move(speed - turn);
         pros::delay(10);
     }
-    pros::lcd::print(5, "grabPin %.0f: %s (closest %d mm)", targetHeading, reason, closest);
-    printf("grabPin %.0f: %s (closest %d mm)\n", targetHeading, reason, closest);
-
     // Stop the drive before closing the claw so the pin isn't pushed over
     left_motor_group.brake();
     right_motor_group.brake();
     claw.set_value(false); // close the claw
-    pros::delay(150);      // let the claw grip
+    pros::delay(150);      // let the claw grip (was 250)
     slide.move_absolute(360, 127); // lift the pin
-
-    // Back to coast for the rest of the run / driver control
-    left_motor_group.set_brake_mode_all(pros::E_MOTOR_BRAKE_COAST);
-    right_motor_group.set_brake_mode_all(pros::E_MOTOR_BRAKE_COAST);
+                         // let the claw grip
 }
 
 /**
@@ -147,7 +115,7 @@ void grabPin(double targetHeading, double targetDist = 60, int timeout = 1500, d
  * stallSpeed: robot counts as stopped below this speed (inches per second)
  * stallTime:  how long it has to stay stopped before we cancel (ms)
  */
-void waitUntilStalled(int minTime = 300, double stallSpeed = 4, int stallTime = 100) {
+void waitUntilStalled(int minTime = 300, double stallSpeed = 4, int stallTime = 150) {
     int start = pros::millis();
     int stillSince = pros::millis();
     lemlib::Pose last = chassis.getPose();
@@ -175,13 +143,12 @@ void waitUntilStalled(int minTime = 300, double stallSpeed = 4, int stallTime = 
  * from where it left off.
  */
 void autonomous() {
-    int autonStart = pros::millis(); // for timing the whole run
     //set position to x:0, y:0, heading:0
-
+    
     /*toggling*/
     chassis.setPose(0, 0, 0);
 
-    slide.move_absolute(600, 127);
+    slide.move_absolute(500, 127);
     //first toggle
     chassis.turnToHeading(-40, 400);
     chassis.waitUntilDone();
@@ -211,7 +178,7 @@ void autonomous() {
     // its heading instead of turning toward (19, 15). Slower speed = repeatable stop.
     chassis.moveToPoint(25, chassis.getPose().y, 200);
     chassis.waitUntilDone();
-    
+
     chassis.setPose(17.3, 14.8,chassis.getPose().theta); // reset position to the center of the goal
     chassis.waitUntilDone();
     
@@ -221,78 +188,81 @@ void autonomous() {
 
     claw.set_value(true);
     pros::delay(200);
-    
     //backing out of red goal after scoring preload
-    // Fully settle here (no minSpeed/earlyExitRange): exiting early left the robot
-    // off line and it pushed the first ground pin away
-    chassis.moveToPoint(1, 15, 1000,{.forwards = false});
+    // Back out to x = 12.3: that is where the 35° line through (19.7, 25.6)
+    // crosses y = 15, so the drive below is a straight line with no wavering.
+    // (Was 13.3 / 20.7: missed the pin and cone a little. Backing out 1" further
+    // and moving the point 1" in x keeps 35° and shifts the path ~0.8" to the
+    // robot's left.) If you change the pin point or angle, recompute:
+    //   backOutX = pinX - (pinY - 15) * tan(angle)
+    chassis.moveToPoint(10, 15, 1000,{.forwards = false});
     chassis.waitUntilDone();
 
     /*first ground pin*/
-    // Face the pin. From (0, 15) to (17.4, 42.08) the heading is about 32.7°, not 37.8°
-    chassis.turnToHeading(48, 500);
+    // Aim straight at the point. No earlyExitRange/minSpeed: exiting while still
+    // spinning makes the robot overshoot the angle and then correct back (waver).
+    // From (12.3, 15) this comes out to 35°.
+    chassis.turnToPoint(19.6, 30.6, 500);
     chassis.waitUntilDone();
 
-    // Drive fast to a point about 6" before the pin
-    chassis.moveToPose(18.1, 32.1, 48,1500,{.maxSpeed=70,.minSpeed=10});
+    // Straight drive to the point. moveToPoint has no final heading to curve
+    // toward, so it can't S-curve even if the back-out stopped a bit off.
+    chassis.moveToPoint(19.6, 30.6, 1500, {.maxSpeed = 80, .minSpeed = 10});
     chassis.waitUntilDone();
-    
-    // Drive toward the first ground pin, slowing down as the distance sensor gets closer
-    grabPin(48,60);
+    return;
+
+    // Drive toward the first ground pin, slowing down as the distance sensor gets closer.
+    // Hold the heading we actually arrived at, so grabPin doesn't twist the robot.
+    grabPin(chassis.getPose().theta, 70);
 
     // Only lift once the pin is gripped
-    slide.move_absolute(1*360, 127);
-    chassis.moveToPoint(28, 39, 1500, {.maxSpeed = 80, .minSpeed = 20, .earlyExitRange = 2});
-
-    //scoring first ground pin
-    chassis.turnToHeading(180, 500);
-    chassis.waitUntilDone();
     slide.move_absolute(3*360, 127);
+    
+    // Full stop here (no minSpeed/earlyExitRange): flowing into the turn left the
+    // robot offset toward the wall at the goal, even with a 1" exit and minSpeed 10
+    chassis.moveToPoint(26, 39.6, 1300, {.maxSpeed = 80});
+    //scoring first ground pin
+    // Flows into the drive to the goal: hands off within 3° of 180, and the
+    // ~20" drive below finishes straightening out on the way
+    chassis.turnToHeading(180, 500, {.minSpeed = 30, .earlyExitRange = 3});
+    chassis.waitUntilDone();
 
     // Robot stops against the goal before reaching the target, so end as soon as it stalls
-    chassis.moveToPose(29, 19, 180, 1000);
-    waitUntilStalled();
+    // x = 28, not 30: at 30 (and 29) the robot ended up offset toward the wall
+    // Target y = 12 (was 15): aims further into the goal so the robot pushes in harder
+    chassis.moveToPose(26, 12, 180, 1200);
+    waitUntilStalled(); // end once the robot stops against the goal instead of waiting out the timeout
 
-    // Back to the original slide speed and delays: the faster version (127, 240 ms,
-    // 100 ms) made the pin fall off the goal
-    slide.move_absolute(0, 100);
-    pros::delay(300);
+    slide.move_absolute(0, 80);
+    pros::delay(350);
     claw.set_value(true);
-    return;
     /*second ground pin*/
-    pros::delay(200); // let the claw fully open before backing away
-
+    pros::delay(100);
     chassis.setPose(30,21.6,chassis.getPose().theta);
     chassis.waitUntilDone();
-
     // (Removed turnToHeading(180): the robot is already square against the goal)
 
     //heading to second ground pin
-    chassis.moveToPose(30, 40, 180, 1000,{.forwards=false, .minSpeed = 20, .earlyExitRange = 2});
+    chassis.moveToPose(30, 40, 180, 1000,{.forwards=false});
     chassis.waitUntilDone();
 
     chassis.turnToHeading(133, 500);
     chassis.waitUntilDone();
 
-    chassis.moveToPose(48.6, 19.5, 133, 1000,{.maxSpeed=70, .minSpeed=10});
+    chassis.moveToPose(47, 22.8, 133, 700,{.maxSpeed=100, .minSpeed=10});
     chassis.waitUntilDone();
-
     //grabbing second ground pin
-    grabPin(133, 60, 1000);
+    grabPin(133, 50, 1500);
     slide.move_absolute(5*360, 127);
     chassis.moveToPose(58.6, 12, 133, 1000);
     chassis.waitUntilDone();
 
-    // Capped speed so the robot doesn't whip around while holding the raised pin.
-    // Timeout only 100 ms longer than before (was 400, full speed)
-    chassis.turnToHeading(270, 500, {.maxSpeed = 60});
+    chassis.turnToHeading(270, 400);
     chassis.waitUntilDone();
 
     //going to goal
     // Target x=30 is inside the goal (robot stops at ~x=40), so end as soon as it stalls
-    // Slower approach: minSpeed=70 forced it to hit the goal fast. maxSpeed caps it instead.
-    // Timeout raised a bit since it's slower; waitUntilStalled still ends it at the goal.
-    chassis.moveToPose(30, 12, 270, 1200, {.maxSpeed = 60});
+    chassis.moveToPose(30, 12, 270, 1000);
     waitUntilStalled();
 
     chassis.setPose(40, 13, chassis.getPose().theta);
@@ -301,11 +271,11 @@ void autonomous() {
     //scoring second ground pin
     // Slide 80 -> 127 (~1.6x faster), so the delay is cut by the same ratio (700 -> 440)
     // to open the claw at the same slide height as before
-    slide.move_absolute(1*360, 120);
+    slide.move_absolute(1*360, 127);
     pros::delay(440);
     claw.set_value(true);
-    printf("auton time: %d ms\n", pros::millis() - autonStart);
-    pros::lcd::print(4, "auton time: %d ms", pros::millis() - autonStart);
+    pros::delay(100);
+    chassis.waitUntilDone();
     //return here for 15second auto!!!
     return;
 
@@ -417,7 +387,7 @@ void autonomous() {
     chassis.waitUntilDone();
 
     //go to second red goal to score singular loader pin
-    chassis.moveToPose(50, 40, 0, 1000);//untested
+    chassis.moveToPose(50, 40, 0, 1000,{.minSpeed=40});//untested
     chassis.waitUntilDone();
     pros::lcd::print(3, "testt");
     return;
